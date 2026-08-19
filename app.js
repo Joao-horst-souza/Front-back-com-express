@@ -1,93 +1,92 @@
 import express from 'express';
 import pkg from 'pg';
-const { Client } = pkg;
+const { Pool } = pkg;
 
 const app = express();
 
 app.use(express.json());
 app.use(express.static('public'));
 
-function criarCliente() {
-    return new Client({
-        host:     'localhost',
-        port:     5432,
-        user:     'postgres',
-        password: 'root',
-        database: 'cardapio_db'
-    });
-}
+// Configuração do Pool de conexões (garante que a variável 'pool' exista)
+const pool = new Pool({
+    host: 'localhost',
+    port: 5432,
+    user: 'postgres',
+    password: 'root',
+    database: 'cardapio_db'
+});
 
 // ─────────────────────────────────────────
-// GET — listar todos os pratos com JOIN
+// GET — listar todos os pratos (com filtro opcional por categoria)
 // ─────────────────────────────────────────
 app.get('/api/pratos', async (req, res) => {
-    const client = criarCliente(); 
     try {
-        await client.connect();
-        const resultado = await client.query(`
-        SELECT p.*, c.nome AS categoria_nome 
-        FROM pratos p 
-        JOIN categorias c ON p.categoria_id = c.id
-        `);
+        const { categoria } = req.query;
+        
+        let queryTexto = `
+            SELECT p.*, c.nome AS categoria_nome 
+            FROM pratos p 
+            JOIN categorias c ON p.categoria_id = c.id
+        `;
+        const valores = [];
+
+        if (categoria) {
+            queryTexto += ` WHERE p.categoria_id = $1`;
+            valores.push(categoria);
+        }
+
+        // Ordena primeiro pelo nome da categoria e depois pelo nome do prato
+        queryTexto += ` ORDER BY c.nome ASC, p.nome ASC`;
+
+        const resultado = await pool.query(queryTexto, valores);
         res.json(resultado.rows);
     } catch (erro) {
+        console.error('ERRO NO GET /api/pratos:', erro.message);
         res.status(500).json({ erro: erro.message });
-    } finally {
-        await client.end();
     }
 });
 
 // ─────────────────────────────────────────
-// GET — buscar prato por ID com JOIN
+// GET — buscar prato por ID
 // ─────────────────────────────────────────
 app.get('/api/pratos/:id', async (req, res) => {
-    const client = criarCliente();
     try {
-        await client.connect();
-        const resultado = await client.query(`
-        SELECT p.*, c.nome AS categoria_nome 
-        FROM pratos p 
-        JOIN categorias c ON p.categoria_id = c.id 
-        WHERE p.id = $1
+        const resultado = await pool.query(`
+            SELECT p.*, c.nome AS categoria_nome 
+            FROM pratos p 
+            JOIN categorias c ON p.categoria_id = c.id 
+            WHERE p.id = $1
         `, [req.params.id]);
 
         if (resultado.rows.length === 0) {
-            return res.status(404).json({ erro: 'prato não encontrado' });
+            return res.status(404).json({ erro: 'Prato não encontrado' });
         }
         res.json(resultado.rows[0]);
     } catch (erro) {
+        console.error('ERRO NO GET /api/pratos/:id:', erro.message);
         res.status(500).json({ erro: erro.message });
-    } finally {
-        await client.end();
     }
 });
 
-// // ─────────────────────────────────────────
-// // GET — listar categorias (para popular o select)
-// // ─────────────────────────────────────────
+// ─────────────────────────────────────────
+// GET — listar categorias
+// ─────────────────────────────────────────
 app.get('/api/categorias', async (req, res) => {
-    const client = criarCliente();
     try {
-        await client.connect();
-        const resultado = await client.query(
-            'SELECT * FROM categorias ORDER BY nome'
-        );
+        const resultado = await pool.query('SELECT * FROM categorias ORDER BY nome');
         res.json(resultado.rows);
     } catch (erro) {
+        console.error('ERRO NO GET /api/categorias:', erro.message);
         res.status(500).json({ erro: erro.message });
-    } finally {
-        await client.end();
     }
 });
 
-// // ─────────────────────────────────────────
-// // POST — cadastrar prato
-// // ─────────────────────────────────────────
+// ─────────────────────────────────────────
+// POST — cadastrar prato
+// ─────────────────────────────────────────
 app.post('/api/pratos', async (req, res) => {
-    const client = criarCliente();
     try {
-        await client.connect();
-        const { nome, preco, categoria_id } = req.body;
+        const { nome, preco, categoria_id, descricao, disponivel } = req.body;
 
         if (!nome || !preco || !categoria_id) {
             return res.status(400).json({
@@ -95,97 +94,77 @@ app.post('/api/pratos', async (req, res) => {
             });
         }
 
-        const resultado = await client.query(`
-            INSERT INTO pratos (nome, preco, categoria_id)
-            VALUES ($1, $2, $3)
+        const resultado = await pool.query(`
+            INSERT INTO pratos (nome, descricao, preco, disponivel, categoria_id)
+            VALUES ($1, $2, $3, $4, $5)
             RETURNING *
-        `, [nome, preco, categoria_id]);
+        `, [nome, descricao || null, preco, disponivel ?? true, categoria_id]);
 
         res.status(201).json(resultado.rows[0]);
     } catch (erro) {
+        console.error('ERRO NO POST /api/pratos:', erro.message);
         res.status(500).json({ erro: erro.message });
-    } finally {
-        await client.end();
     }
 });
 
-// // ─────────────────────────────────────────
-// // PUT — atualizar os pratos
-// // ─────────────────────────────────────────
+// ─────────────────────────────────────────
+// PUT — atualizar prato
+// ─────────────────────────────────────────
 app.put('/api/pratos/:id', async (req, res) => {
-    const client = criarCliente();
     try {
-        await client.connect();
-
         const { id } = req.params;
-        const { nome, preco, categoria_id, descricao } = req.body;
-
+        const { nome, preco, categoria_id, descricao, disponivel } = req.body;
 
         const queryTexto = `
             UPDATE pratos 
-            SET nome = $1, preco = $2, categoria_id = $3, descricao = $4 
-            WHERE id = $5
+            SET nome = $1, preco = $2, categoria_id = $3, descricao = $4, disponivel = $5 
+            WHERE id = $6
             RETURNING *;
         `;
 
+        const valores = [nome, preco, categoria_id, descricao, disponivel, id];
+        const resultado = await pool.query(queryTexto, valores);
 
-        const valores = [nome, preco, categoria_id, descricao, id];
-
-        const resultado = await client.query(queryTexto, valores);
-
- 
         if (resultado.rows.length === 0) {
             return res.status(404).json({ erro: "Prato não encontrado." });
         }
 
         res.json(resultado.rows[0]);
-
     } catch (erro) {
+        console.error('ERRO NO PUT /api/pratos/:id:', erro.message);
         res.status(500).json({ erro: erro.message });
-    } finally {
-        await client.end();
     }
 });
-
-
-
 
 // ─────────────────────────────────────────
 // DELETE — remover prato
 // ─────────────────────────────────────────
 app.delete('/api/pratos/:id', async (req, res) => {
-    const client = criarCliente();
     try {
-        const { id } = req.body; // Recebe o ID via JSON no corpo da requisição
+        const { id } = req.params;
 
-        if (!id) {
-            return res.status(400).json({ erro: 'ID do prato não fornecido no formato JSON.' });
-        }
-
-        await client.connect();
-
-        // Verifica se o prato existe antes de deletar
-        const pratoExistente = await client.query('SELECT * FROM pratos WHERE id = $1', [id]);
+        const pratoExistente = await pool.query('SELECT id FROM pratos WHERE id = $1', [id]);
+        
         if (pratoExistente.rows.length === 0) {
             return res.status(404).json({ erro: 'Prato não encontrado' });
         }
 
-        await client.query('DELETE FROM pratos WHERE id = $1', [id]);
-
+        await pool.query('DELETE FROM pratos WHERE id = $1', [id]);
         res.json({ mensagem: 'Prato removido com sucesso!' });
+
     } catch (erro) {
+        console.error('ERRO NO DELETE:', erro.message);
         res.status(500).json({ 
             erro: 'Erro ao remover prato', 
             detalhes: erro.message 
         });
-    } finally {
-        await client.end();
     }
 });
 
 // ─────────────────────────────────────────
 // INICIAR SERVIDOR
 // ─────────────────────────────────────────
-app.listen(3000, () => {
-    console.log('Servidor rodando em http://localhost:3000');
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+    console.log(`Servidor rodando em http://localhost:${PORT}`);
 });
